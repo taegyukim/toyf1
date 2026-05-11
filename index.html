@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Monza Time Attack</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game"></canvas>
+      <div class="hud hud-top">
+        <div>
+          <span class="label">LAP</span>
+          <strong id="lapTime">0:00.000</strong>
+        </div>
+        <div>
+          <span class="label">BEST</span>
+          <strong id="bestTime">--:--.---</strong>
+        </div>
+        <div>
+          <span class="label">SPEED</span>
+          <strong><span id="speed">0</span> km/h</strong>
+        </div>
+      </div>
+      <div class="hud hud-bottom">
+        <span id="surface">TRACK</span>
+        <span>ARROWS TO DRIVE</span>
+        <span>R TO RESET</span>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

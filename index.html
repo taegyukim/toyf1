@@ -9,30 +9,30 @@
     <div id="app">
       <canvas id="game"></canvas>
       <div class="hud hud-top">
-        <div>
+        <div class="timing-card">
           <span class="label">LAP</span>
           <strong id="lapTime">0:00.000</strong>
         </div>
-        <div>
+        <div class="timing-card">
           <span class="label">BEST</span>
           <strong id="bestTime">--:--.---</strong>
         </div>
-        <div>
-          <span class="label">SPEED</span>
-          <strong><span id="speed">0</span> km/h</strong>
-        </div>
-        <div>
+        <div class="timing-card">
           <span class="label">S1</span>
           <strong id="sector1Time">--:--.---</strong>
         </div>
-        <div>
+        <div class="timing-card">
           <span class="label">S2</span>
           <strong id="sector2Time">--:--.---</strong>
         </div>
-        <div>
+        <div class="timing-card">
           <span class="label">S3</span>
           <strong id="sector3Time">--:--.---</strong>
         </div>
+      </div>
+      <div class="speedometer">
+        <span id="speed">0</span>
+        <small>km/h</small>
       </div>
       <div class="hud hud-bottom">
         <span id="surface">TRACK</span>

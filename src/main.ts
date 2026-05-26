@@ -70,6 +70,8 @@ type LapRecord = {
   total: number;
 };
 
+type TimingStatus = 'neutral' | 'yellow' | 'green' | 'purple';
+
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x82b8e0);
 scene.fog = new THREE.Fog(0x82b8e0, 2200, 6200);
@@ -90,6 +92,8 @@ const METERS_TO_WORLD = 2;
 const START_LINE_TO_FINISH_METERS = 309;
 const START_GRID_STANDOFF_METERS = 3;
 const SECTOR_SPLIT_METERS = [1900 - START_LINE_TO_FINISH_METERS, 3900 - START_LINE_TO_FINISH_METERS];
+const MAX_TRACK_CROSSING_DELTA = 45 * METERS_TO_WORLD;
+const FINISH_COMPLETION_TOLERANCE = 120 * METERS_TO_WORLD;
 
 const sun = new THREE.DirectionalLight(0xffffff, 2.1);
 sun.position.set(-80, 140, 60);
@@ -651,8 +655,12 @@ const state = {
   speed: 0,
   lapStartTime: 0,
   bestLap: Number.POSITIVE_INFINITY,
+  lastLap: Number.POSITIVE_INFINITY,
+  lapStatus: 'neutral' as TimingStatus,
   timerRunning: false,
+  lapDistanceTravelled: 0,
   sectorTimes: [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY],
+  sectorStatuses: ['neutral', 'neutral', 'neutral'] as [TimingStatus, TimingStatus, TimingStatus],
   nextSectorIndex: 0,
   previousTrackDistance: trackStartSample.distance,
 };
@@ -835,9 +843,22 @@ function renderLeaderboard(): void {
     return;
   }
 
-  for (const record of session.lapRecords) {
+  const bestLap = Math.min(...session.lapRecords.map((record) => record.total));
+  const bestSectors = [0, 1, 2].map((sectorIndex) =>
+    Math.min(...session.lapRecords.map((record) => record.sectors[sectorIndex])),
+  );
+
+  for (const [index, record] of session.lapRecords.entries()) {
     const row = document.createElement('div');
     row.className = 'leaderboard-row';
+    const previousRecord = session.lapRecords[index - 1];
+    const statuses = [
+      'neutral',
+      compareLeaderboardTiming(record.total, previousRecord?.total, bestLap),
+      compareLeaderboardTiming(record.sectors[0], previousRecord?.sectors[0], bestSectors[0]),
+      compareLeaderboardTiming(record.sectors[1], previousRecord?.sectors[1], bestSectors[1]),
+      compareLeaderboardTiming(record.sectors[2], previousRecord?.sectors[2], bestSectors[2]),
+    ] as TimingStatus[];
 
     const cells = [
       record.lap.toString(),
@@ -847,8 +868,10 @@ function renderLeaderboard(): void {
       formatTime(record.sectors[2]),
     ];
 
-    for (const cellText of cells) {
+    for (const [cellIndex, cellText] of cells.entries()) {
       const cell = document.createElement('span');
+      const status = statuses[cellIndex];
+      cell.className = status === 'neutral' ? '' : `leaderboard-time timing-${status}`;
       cell.textContent = cellText;
       row.append(cell);
     }
@@ -893,6 +916,8 @@ function startGame(driverName: string): void {
   session.leaderboardOpenedAt = 0;
   session.lapRecords = [];
   state.bestLap = Number.POSITIVE_INFINITY;
+  state.lastLap = Number.POSITIVE_INFINITY;
+  state.lapStatus = 'neutral';
   resetCar();
   ui.startOverlay.classList.add('hidden');
   ui.leaderboardOverlay.classList.add('hidden');
@@ -956,10 +981,14 @@ function resetCar(): void {
   state.heading = ENABLE_TRACK_LAYOUT ? Math.atan2(trackStartSample.tangent.x, trackStartSample.tangent.z) : testStartHeading;
   state.speed = 0;
   state.timerRunning = false;
+  state.lapDistanceTravelled = 0;
   state.sectorTimes = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+  state.sectorStatuses = ['neutral', 'neutral', 'neutral'];
   state.nextSectorIndex = 0;
   state.previousTrackDistance = ENABLE_TRACK_LAYOUT ? trackStartSample.distance : 0;
   state.lapStartTime = 0;
+  state.lapStatus = 'neutral';
+  state.lastLap = Number.POSITIVE_INFINITY;
 }
 
 function nearestTrackSample(position: THREE.Vector3): { sample: TrackSample; lateral: number; progress: number; distance: number } {
@@ -992,6 +1021,58 @@ function formatTime(ms: number): string {
   return `${minutes}:${seconds.toString().padStart(2, '0')}.${millis.toString().padStart(3, '0')}`;
 }
 
+function bestSectorTime(index: number): number {
+  return Math.min(...session.lapRecords.map((record) => record.sectors[index]).filter(Number.isFinite));
+}
+
+function previousLapRecord(): LapRecord | undefined {
+  return session.lapRecords[session.lapRecords.length - 1];
+}
+
+function compareTiming(value: number, previousValue: number | undefined, bestValue: number): TimingStatus {
+  if (!Number.isFinite(value)) {
+    return 'neutral';
+  }
+
+  if (!Number.isFinite(bestValue)) {
+    return 'purple';
+  }
+
+  if (value < bestValue) {
+    return 'purple';
+  }
+
+  if (previousValue !== undefined && Number.isFinite(previousValue) && value < previousValue) {
+    return 'green';
+  }
+
+  return 'yellow';
+}
+
+function compareLeaderboardTiming(value: number, previousValue: number | undefined, bestValue: number): TimingStatus {
+  if (!Number.isFinite(value)) {
+    return 'neutral';
+  }
+
+  if (Number.isFinite(bestValue) && Math.abs(value - bestValue) < 0.5) {
+    return 'purple';
+  }
+
+  if (previousValue !== undefined && Number.isFinite(previousValue) && value < previousValue) {
+    return 'green';
+  }
+
+  return 'yellow';
+}
+
+function applyTimingStatus(element: HTMLElement, status: TimingStatus): void {
+  const target = element.closest<HTMLElement>('.timing-card') ?? element;
+  target.classList.remove('timing-yellow', 'timing-green', 'timing-purple');
+  if (status !== 'neutral') {
+    target.classList.add(`timing-${status}`);
+  }
+}
+
 function getAccelerationForce(speed: number): number {
   const forwardSpeed = Math.max(0, speed);
   const topSpeed = 94;
@@ -1008,16 +1089,27 @@ function getBrakingForce(speed: number): number {
   return 14 + 30 * speedRatio ** 0.9;
 }
 
+function forwardTrackDelta(previousDistance: number, currentDistance: number): number {
+  return ((currentDistance - previousDistance) % totalTrackLength + totalTrackLength) % totalTrackLength;
+}
+
 function crossedTrackDistanceForward(previousDistance: number, currentDistance: number, lineDistance: number): boolean {
-  const previousRelative = ((previousDistance - lineDistance) % totalTrackLength + totalTrackLength) % totalTrackLength;
-  const currentRelative = ((currentDistance - lineDistance) % totalTrackLength + totalTrackLength) % totalTrackLength;
-  return previousRelative > currentRelative && previousRelative > totalTrackLength * 0.5;
+  const delta = forwardTrackDelta(previousDistance, currentDistance);
+  if (delta <= 0 || delta > MAX_TRACK_CROSSING_DELTA) {
+    return false;
+  }
+
+  const lineAhead = ((lineDistance - previousDistance) % totalTrackLength + totalTrackLength) % totalTrackLength;
+  return lineAhead > 0 && lineAhead <= delta;
 }
 
 function invalidateCurrentLap(): void {
   state.timerRunning = false;
   state.lapStartTime = 0;
+  state.lapDistanceTravelled = 0;
   state.sectorTimes = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+  state.sectorStatuses = ['neutral', 'neutral', 'neutral'];
+  state.lapStatus = 'neutral';
   state.nextSectorIndex = 0;
 }
 
@@ -1095,18 +1187,29 @@ function updateDriving(dt: number): void {
     if (state.speed > 0) {
       const crossedStart = crossedTrackDistanceForward(state.previousTrackDistance, currentTrack.distance, startLineDistanceWorld);
       const crossedFinish = crossedTrackDistanceForward(state.previousTrackDistance, currentTrack.distance, finishLineDistanceWorld);
+      const frameTrackDelta = forwardTrackDelta(state.previousTrackDistance, currentTrack.distance);
+      const finishDistanceFromStart = totalTrackLength - startLineDistanceWorld;
+      const canCompleteLap =
+        state.nextSectorIndex >= 2 &&
+        frameTrackDelta <= MAX_TRACK_CROSSING_DELTA &&
+        state.lapDistanceTravelled + frameTrackDelta >= finishDistanceFromStart - FINISH_COMPLETION_TOLERANCE;
       const fullyOffTrack = state.timerRunning && isCarFullyOffTrack(state.position, state.heading);
 
       if (!state.timerRunning && crossedStart) {
         state.timerRunning = true;
         state.lapStartTime = now;
+        state.lapDistanceTravelled = 0;
         state.sectorTimes = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+        state.sectorStatuses = ['neutral', 'neutral', 'neutral'];
+        state.lapStatus = 'neutral';
+        state.lastLap = Number.POSITIVE_INFINITY;
         state.nextSectorIndex = 0;
       } else if (state.timerRunning && fullyOffTrack) {
         invalidateCurrentLap();
-      } else if (state.timerRunning && crossedFinish) {
+      } else if (state.timerRunning && crossedFinish && canCompleteLap) {
         const lap = now - state.lapStartTime;
         if (lap > 1000) {
+          const previousRecord = previousLapRecord();
           const sectorTimes: [number, number, number] = [
             state.sectorTimes[0],
             state.sectorTimes[1],
@@ -1114,7 +1217,10 @@ function updateDriving(dt: number): void {
           ];
           if (state.nextSectorIndex >= 2) {
             state.sectorTimes[2] = sectorTimes[2];
+            state.sectorStatuses[2] = compareTiming(sectorTimes[2], previousRecord?.sectors[2], bestSectorTime(2));
           }
+          state.lastLap = lap;
+          state.lapStatus = compareTiming(lap, previousRecord?.total, state.bestLap);
           state.bestLap = Math.min(state.bestLap, lap);
           session.lapRecords.push({
             lap: session.lapRecords.length + 1,
@@ -1131,13 +1237,20 @@ function updateDriving(dt: number): void {
         const sectorLineDistance = sectorLineDistancesWorld[state.nextSectorIndex];
         const crossedSector = crossedTrackDistanceForward(state.previousTrackDistance, currentTrack.distance, sectorLineDistance);
         if (crossedSector) {
+          const previousRecord = previousLapRecord();
           if (state.nextSectorIndex === 0) {
             state.sectorTimes[0] = now - state.lapStartTime;
+            state.sectorStatuses[0] = compareTiming(state.sectorTimes[0], previousRecord?.sectors[0], bestSectorTime(0));
           } else {
             state.sectorTimes[1] = now - state.lapStartTime - state.sectorTimes[0];
+            state.sectorStatuses[1] = compareTiming(state.sectorTimes[1], previousRecord?.sectors[1], bestSectorTime(1));
           }
           state.nextSectorIndex += 1;
         }
+      }
+
+      if (state.timerRunning && frameTrackDelta <= MAX_TRACK_CROSSING_DELTA) {
+        state.lapDistanceTravelled += frameTrackDelta;
       }
     }
     state.previousTrackDistance = currentTrack.distance;
@@ -1145,12 +1258,20 @@ function updateDriving(dt: number): void {
 
   const surface = ENABLE_TRACK_LAYOUT ? (offCircuit ? 'GRASS' : onRunoff ? 'RUNOFF' : 'TRACK') : 'TEST PAD';
   hud.surface.textContent = surface;
-  hud.lapTime.textContent = state.timerRunning ? formatTime(now - state.lapStartTime) : '0:00.000';
+  hud.lapTime.textContent = state.timerRunning
+    ? formatTime(now - state.lapStartTime)
+    : Number.isFinite(state.lastLap)
+      ? formatTime(state.lastLap)
+      : '0:00.000';
   hud.bestTime.textContent = formatTime(state.bestLap);
   hud.speed.textContent = Math.max(0, Math.round(state.speed * 3.6)).toString();
   hud.sector1Time.textContent = formatTime(state.sectorTimes[0]);
   hud.sector2Time.textContent = formatTime(state.sectorTimes[1]);
   hud.sector3Time.textContent = formatTime(state.sectorTimes[2]);
+  applyTimingStatus(hud.lapTime, state.timerRunning ? 'neutral' : state.lapStatus);
+  applyTimingStatus(hud.sector1Time, state.sectorStatuses[0]);
+  applyTimingStatus(hud.sector2Time, state.sectorStatuses[1]);
+  applyTimingStatus(hud.sector3Time, state.sectorStatuses[2]);
   engineAudio.update(state.speed, throttle);
 }
 

@@ -46,6 +46,16 @@ async function ensureSchema(): Promise<void> {
       created_at timestamptz not null default now()
     )
   `;
+
+  await sql`
+    create index if not exists lap_times_best_idx
+    on lap_times (lower(driver_name), lap_ms asc, created_at asc)
+  `;
+
+  await sql`
+    create index if not exists lap_times_lap_idx
+    on lap_times (lap_ms asc, created_at asc)
+  `;
 }
 
 export default async function handler(request: any, response: any): Promise<void> {

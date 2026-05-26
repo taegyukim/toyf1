@@ -37,7 +37,36 @@
       <div class="hud hud-bottom">
         <span id="surface">TRACK</span>
         <span>SPACE / SHIFT</span>
+        <span>ESC LEADERBOARD</span>
         <span>R TO RESET</span>
+      </div>
+      <div id="startOverlay" class="overlay">
+        <form id="driverForm" class="panel">
+          <label for="driverName">DRIVER NAME</label>
+          <input id="driverName" name="driverName" type="text" autocomplete="nickname" maxlength="24" required autofocus />
+          <button type="submit">START</button>
+        </form>
+      </div>
+      <div id="leaderboardOverlay" class="overlay hidden">
+        <section class="panel leaderboard-panel">
+          <div class="panel-header">
+            <div>
+              <span class="label">DRIVER</span>
+              <strong id="leaderboardDriver">--</strong>
+            </div>
+            <button id="closeLeaderboard" type="button" aria-label="Close leaderboard">ESC</button>
+          </div>
+          <div class="leaderboard-table">
+            <div class="leaderboard-row leaderboard-head">
+              <span>LAP</span>
+              <span>TIME</span>
+              <span>S1</span>
+              <span>S2</span>
+              <span>S3</span>
+            </div>
+            <div id="leaderboardRows"></div>
+          </div>
+        </section>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

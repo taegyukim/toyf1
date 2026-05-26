@@ -16,8 +16,31 @@ const sector1TimeEl = document.querySelector<HTMLSpanElement>('#sector1Time');
 const sector2TimeEl = document.querySelector<HTMLSpanElement>('#sector2Time');
 const sector3TimeEl = document.querySelector<HTMLSpanElement>('#sector3Time');
 const surfaceEl = document.querySelector<HTMLSpanElement>('#surface');
+const startOverlayEl = document.querySelector<HTMLDivElement>('#startOverlay');
+const driverFormEl = document.querySelector<HTMLFormElement>('#driverForm');
+const driverNameEl = document.querySelector<HTMLInputElement>('#driverName');
+const leaderboardOverlayEl = document.querySelector<HTMLDivElement>('#leaderboardOverlay');
+const leaderboardDriverEl = document.querySelector<HTMLElement>('#leaderboardDriver');
+const leaderboardRowsEl = document.querySelector<HTMLDivElement>('#leaderboardRows');
+const closeLeaderboardEl = document.querySelector<HTMLButtonElement>('#closeLeaderboard');
 
-if (!canvas || !lapTimeEl || !bestTimeEl || !speedEl || !sector1TimeEl || !sector2TimeEl || !sector3TimeEl || !surfaceEl) {
+if (
+  !canvas ||
+  !lapTimeEl ||
+  !bestTimeEl ||
+  !speedEl ||
+  !sector1TimeEl ||
+  !sector2TimeEl ||
+  !sector3TimeEl ||
+  !surfaceEl ||
+  !startOverlayEl ||
+  !driverFormEl ||
+  !driverNameEl ||
+  !leaderboardOverlayEl ||
+  !leaderboardDriverEl ||
+  !leaderboardRowsEl ||
+  !closeLeaderboardEl
+) {
   throw new Error('Game UI failed to initialize.');
 }
 
@@ -29,6 +52,22 @@ const hud = {
   sector2Time: sector2TimeEl,
   sector3Time: sector3TimeEl,
   surface: surfaceEl,
+};
+
+const ui = {
+  startOverlay: startOverlayEl,
+  driverForm: driverFormEl,
+  driverName: driverNameEl,
+  leaderboardOverlay: leaderboardOverlayEl,
+  leaderboardDriver: leaderboardDriverEl,
+  leaderboardRows: leaderboardRowsEl,
+  closeLeaderboard: closeLeaderboardEl,
+};
+
+type LapRecord = {
+  lap: number;
+  sectors: [number, number, number];
+  total: number;
 };
 
 const scene = new THREE.Scene();
@@ -618,6 +657,14 @@ const state = {
   previousTrackDistance: trackStartSample.distance,
 };
 
+const session = {
+  driverName: '',
+  gameStarted: false,
+  leaderboardOpen: false,
+  leaderboardOpenedAt: 0,
+  lapRecords: [] as LapRecord[],
+};
+
 type BrowserAudioWindow = Window &
   typeof globalThis & {
     webkitAudioContext?: typeof AudioContext;
@@ -776,7 +823,107 @@ class EngineAudio {
 
 const engineAudio = new EngineAudio();
 
+function renderLeaderboard(): void {
+  ui.leaderboardDriver.textContent = session.driverName || '--';
+  ui.leaderboardRows.innerHTML = '';
+
+  if (session.lapRecords.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-row';
+    empty.textContent = 'NO LAPS RECORDED';
+    ui.leaderboardRows.append(empty);
+    return;
+  }
+
+  for (const record of session.lapRecords) {
+    const row = document.createElement('div');
+    row.className = 'leaderboard-row';
+
+    const cells = [
+      record.lap.toString(),
+      formatTime(record.total),
+      formatTime(record.sectors[0]),
+      formatTime(record.sectors[1]),
+      formatTime(record.sectors[2]),
+    ];
+
+    for (const cellText of cells) {
+      const cell = document.createElement('span');
+      cell.textContent = cellText;
+      row.append(cell);
+    }
+
+    ui.leaderboardRows.append(row);
+  }
+}
+
+function openLeaderboard(): void {
+  if (!session.gameStarted || session.leaderboardOpen) {
+    return;
+  }
+
+  session.leaderboardOpen = true;
+  session.leaderboardOpenedAt = performance.now();
+  keys.clear();
+  renderLeaderboard();
+  ui.leaderboardOverlay.classList.remove('hidden');
+}
+
+function closeLeaderboard(): void {
+  if (!session.leaderboardOpen) {
+    return;
+  }
+
+  const pausedFor = performance.now() - session.leaderboardOpenedAt;
+  if (state.timerRunning) {
+    state.lapStartTime += pausedFor;
+  }
+
+  session.leaderboardOpen = false;
+  session.leaderboardOpenedAt = 0;
+  keys.clear();
+  ui.leaderboardOverlay.classList.add('hidden');
+  clock.getDelta();
+}
+
+function startGame(driverName: string): void {
+  session.driverName = driverName.trim() || 'DRIVER';
+  session.gameStarted = true;
+  session.leaderboardOpen = false;
+  session.leaderboardOpenedAt = 0;
+  session.lapRecords = [];
+  state.bestLap = Number.POSITIVE_INFINITY;
+  resetCar();
+  ui.startOverlay.classList.add('hidden');
+  ui.leaderboardOverlay.classList.add('hidden');
+  renderLeaderboard();
+  clock.getDelta();
+}
+
+ui.driverForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  startGame(ui.driverName.value);
+});
+
+ui.closeLeaderboard.addEventListener('click', () => {
+  closeLeaderboard();
+});
+
 window.addEventListener('keydown', (event) => {
+  if (event.code === 'Escape') {
+    event.preventDefault();
+    if (session.leaderboardOpen) {
+      closeLeaderboard();
+    } else {
+      openLeaderboard();
+    }
+    return;
+  }
+
+  if (!session.gameStarted || session.leaderboardOpen) {
+    return;
+  }
+
   if (['Space', 'ShiftLeft', 'ShiftRight', 'ArrowLeft', 'ArrowRight', 'KeyR'].includes(event.code)) {
     event.preventDefault();
   }
@@ -960,10 +1107,21 @@ function updateDriving(dt: number): void {
       } else if (state.timerRunning && crossedFinish) {
         const lap = now - state.lapStartTime;
         if (lap > 1000) {
+          const sectorTimes: [number, number, number] = [
+            state.sectorTimes[0],
+            state.sectorTimes[1],
+            lap - state.sectorTimes[0] - state.sectorTimes[1],
+          ];
           if (state.nextSectorIndex >= 2) {
-            state.sectorTimes[2] = lap - state.sectorTimes[0] - state.sectorTimes[1];
+            state.sectorTimes[2] = sectorTimes[2];
           }
           state.bestLap = Math.min(state.bestLap, lap);
+          session.lapRecords.push({
+            lap: session.lapRecords.length + 1,
+            sectors: sectorTimes,
+            total: lap,
+          });
+          renderLeaderboard();
         }
         state.timerRunning = false;
         state.lapStartTime = 0;
@@ -1012,7 +1170,9 @@ function updateCamera(dt: number): void {
 
 function animate(): void {
   const dt = Math.min(clock.getDelta(), 0.033);
-  updateDriving(dt);
+  if (session.gameStarted && !session.leaderboardOpen) {
+    updateDriving(dt);
+  }
   updateCamera(dt);
   renderer.render(scene, camera);
   requestAnimationFrame(animate);

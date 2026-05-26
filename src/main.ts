@@ -22,6 +22,8 @@ const driverNameEl = document.querySelector<HTMLInputElement>('#driverName');
 const leaderboardOverlayEl = document.querySelector<HTMLDivElement>('#leaderboardOverlay');
 const leaderboardDriverEl = document.querySelector<HTMLElement>('#leaderboardDriver');
 const leaderboardRowsEl = document.querySelector<HTMLDivElement>('#leaderboardRows');
+const globalLeaderboardRowsEl = document.querySelector<HTMLDivElement>('#globalLeaderboardRows');
+const globalLeaderboardStatusEl = document.querySelector<HTMLDivElement>('#globalLeaderboardStatus');
 const closeLeaderboardEl = document.querySelector<HTMLButtonElement>('#closeLeaderboard');
 
 if (
@@ -39,6 +41,8 @@ if (
   !leaderboardOverlayEl ||
   !leaderboardDriverEl ||
   !leaderboardRowsEl ||
+  !globalLeaderboardRowsEl ||
+  !globalLeaderboardStatusEl ||
   !closeLeaderboardEl
 ) {
   throw new Error('Game UI failed to initialize.');
@@ -61,6 +65,8 @@ const ui = {
   leaderboardOverlay: leaderboardOverlayEl,
   leaderboardDriver: leaderboardDriverEl,
   leaderboardRows: leaderboardRowsEl,
+  globalLeaderboardRows: globalLeaderboardRowsEl,
+  globalLeaderboardStatus: globalLeaderboardStatusEl,
   closeLeaderboard: closeLeaderboardEl,
 };
 
@@ -68,6 +74,13 @@ type LapRecord = {
   lap: number;
   sectors: [number, number, number];
   total: number;
+};
+
+type GlobalLapRecord = {
+  driverName: string;
+  sectors: [number, number, number];
+  total: number;
+  createdAt?: string;
 };
 
 type TimingStatus = 'neutral' | 'yellow' | 'green' | 'purple';
@@ -671,6 +684,8 @@ const session = {
   leaderboardOpen: false,
   leaderboardOpenedAt: 0,
   lapRecords: [] as LapRecord[],
+  globalRecords: [] as GlobalLapRecord[],
+  globalStatus: 'OFFLINE',
 };
 
 type BrowserAudioWindow = Window &
@@ -834,6 +849,7 @@ const engineAudio = new EngineAudio();
 function renderLeaderboard(): void {
   ui.leaderboardDriver.textContent = session.driverName || '--';
   ui.leaderboardRows.innerHTML = '';
+  renderGlobalLeaderboard();
 
   if (session.lapRecords.length === 0) {
     const empty = document.createElement('div');
@@ -880,6 +896,130 @@ function renderLeaderboard(): void {
   }
 }
 
+function renderGlobalLeaderboard(): void {
+  ui.globalLeaderboardRows.innerHTML = '';
+  ui.globalLeaderboardStatus.textContent = session.globalStatus;
+
+  if (session.globalRecords.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-row';
+    empty.textContent = session.globalStatus === 'ONLINE' ? 'NO GLOBAL LAPS YET' : 'GLOBAL LEADERBOARD OFFLINE';
+    ui.globalLeaderboardRows.append(empty);
+    return;
+  }
+
+  const bestLap = Math.min(...session.globalRecords.map((record) => record.total));
+  const bestSectors = [0, 1, 2].map((sectorIndex) =>
+    Math.min(...session.globalRecords.map((record) => record.sectors[sectorIndex])),
+  );
+
+  for (const [index, record] of session.globalRecords.entries()) {
+    const row = document.createElement('div');
+    row.className = 'leaderboard-row global-row';
+    const previousRecord = session.globalRecords[index - 1];
+    const statuses = [
+      'neutral',
+      'neutral',
+      compareLeaderboardTiming(record.total, previousRecord?.total, bestLap),
+      compareLeaderboardTiming(record.sectors[0], previousRecord?.sectors[0], bestSectors[0]),
+      compareLeaderboardTiming(record.sectors[1], previousRecord?.sectors[1], bestSectors[1]),
+      compareLeaderboardTiming(record.sectors[2], previousRecord?.sectors[2], bestSectors[2]),
+    ] as TimingStatus[];
+
+    const cells = [
+      (index + 1).toString(),
+      record.driverName,
+      formatTime(record.total),
+      formatTime(record.sectors[0]),
+      formatTime(record.sectors[1]),
+      formatTime(record.sectors[2]),
+    ];
+
+    for (const [cellIndex, cellText] of cells.entries()) {
+      const cell = document.createElement('span');
+      const status = statuses[cellIndex];
+      cell.className = status === 'neutral' ? '' : `leaderboard-time timing-${status}`;
+      cell.textContent = cellText;
+      row.append(cell);
+    }
+
+    ui.globalLeaderboardRows.append(row);
+  }
+}
+
+function parseGlobalRecord(record: unknown): GlobalLapRecord | null {
+  if (!record || typeof record !== 'object') {
+    return null;
+  }
+
+  const value = record as Record<string, unknown>;
+  const driverName = typeof value.driverName === 'string' ? value.driverName : '';
+  const lapMs = Number(value.lapMs);
+  const sector1Ms = Number(value.sector1Ms);
+  const sector2Ms = Number(value.sector2Ms);
+  const sector3Ms = Number(value.sector3Ms);
+
+  if (!driverName || ![lapMs, sector1Ms, sector2Ms, sector3Ms].every(Number.isFinite)) {
+    return null;
+  }
+
+  return {
+    driverName,
+    total: lapMs,
+    sectors: [sector1Ms, sector2Ms, sector3Ms],
+    createdAt: typeof value.createdAt === 'string' ? value.createdAt : undefined,
+  };
+}
+
+async function refreshGlobalLeaderboard(): Promise<void> {
+  session.globalStatus = 'LOADING';
+  renderGlobalLeaderboard();
+
+  try {
+    const response = await fetch('/api/laps', { headers: { Accept: 'application/json' } });
+    if (!response.ok) {
+      throw new Error(`Leaderboard request failed: ${response.status}`);
+    }
+
+    const payload = (await response.json()) as { records?: unknown[] };
+    session.globalRecords = (payload.records ?? []).map(parseGlobalRecord).filter((record): record is GlobalLapRecord => record !== null);
+    session.globalStatus = 'ONLINE';
+  } catch {
+    session.globalRecords = [];
+    session.globalStatus = 'OFFLINE';
+  }
+
+  renderGlobalLeaderboard();
+}
+
+async function submitLapRecord(record: LapRecord): Promise<void> {
+  try {
+    const response = await fetch('/api/laps', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        driverName: session.driverName,
+        lapMs: Math.round(record.total),
+        sector1Ms: Math.round(record.sectors[0]),
+        sector2Ms: Math.round(record.sectors[1]),
+        sector3Ms: Math.round(record.sectors[2]),
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Lap submit failed: ${response.status}`);
+    }
+
+    await refreshGlobalLeaderboard();
+  } catch {
+    session.globalStatus = 'OFFLINE';
+    renderGlobalLeaderboard();
+  }
+}
+
 function openLeaderboard(): void {
   if (!session.gameStarted || session.leaderboardOpen) {
     return;
@@ -890,6 +1030,7 @@ function openLeaderboard(): void {
   keys.clear();
   renderLeaderboard();
   ui.leaderboardOverlay.classList.remove('hidden');
+  void refreshGlobalLeaderboard();
 }
 
 function closeLeaderboard(): void {
@@ -915,6 +1056,8 @@ function startGame(driverName: string): void {
   session.leaderboardOpen = false;
   session.leaderboardOpenedAt = 0;
   session.lapRecords = [];
+  session.globalRecords = [];
+  session.globalStatus = 'LOADING';
   state.bestLap = Number.POSITIVE_INFINITY;
   state.lastLap = Number.POSITIVE_INFINITY;
   state.lapStatus = 'neutral';
@@ -922,6 +1065,7 @@ function startGame(driverName: string): void {
   ui.startOverlay.classList.add('hidden');
   ui.leaderboardOverlay.classList.add('hidden');
   renderLeaderboard();
+  void refreshGlobalLeaderboard();
   clock.getDelta();
 }
 
@@ -1222,12 +1366,14 @@ function updateDriving(dt: number): void {
           state.lastLap = lap;
           state.lapStatus = compareTiming(lap, previousRecord?.total, state.bestLap);
           state.bestLap = Math.min(state.bestLap, lap);
-          session.lapRecords.push({
+          const lapRecord = {
             lap: session.lapRecords.length + 1,
             sectors: sectorTimes,
             total: lap,
-          });
+          };
+          session.lapRecords.push(lapRecord);
           renderLeaderboard();
+          void submitLapRecord(lapRecord);
         }
         state.timerRunning = false;
         state.lapStartTime = 0;

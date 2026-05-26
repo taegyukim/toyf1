@@ -56,15 +56,35 @@
             </div>
             <button id="closeLeaderboard" type="button" aria-label="Close leaderboard">ESC</button>
           </div>
-          <div class="leaderboard-table">
-            <div class="leaderboard-row leaderboard-head">
-              <span>LAP</span>
-              <span>TIME</span>
-              <span>S1</span>
-              <span>S2</span>
-              <span>S3</span>
+          <div class="leaderboard-grid">
+            <div class="leaderboard-section">
+              <div class="leaderboard-title">MY LAPS</div>
+              <div class="leaderboard-table">
+                <div class="leaderboard-row leaderboard-head">
+                  <span>LAP</span>
+                  <span>TIME</span>
+                  <span>S1</span>
+                  <span>S2</span>
+                  <span>S3</span>
+                </div>
+                <div id="leaderboardRows"></div>
+              </div>
             </div>
-            <div id="leaderboardRows"></div>
+            <div class="leaderboard-section">
+              <div class="leaderboard-title">GLOBAL BEST</div>
+              <div class="leaderboard-table">
+                <div class="leaderboard-row global-row leaderboard-head">
+                  <span>#</span>
+                  <span>DRIVER</span>
+                  <span>TIME</span>
+                  <span>S1</span>
+                  <span>S2</span>
+                  <span>S3</span>
+                </div>
+                <div id="globalLeaderboardRows"></div>
+              </div>
+              <div id="globalLeaderboardStatus" class="leaderboard-status">OFFLINE</div>
+            </div>
           </div>
         </section>
       </div>

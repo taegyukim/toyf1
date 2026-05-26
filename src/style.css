@@ -33,6 +33,7 @@ body,
 .hud-top {
   top: 16px;
   justify-content: flex-start;
+  flex-wrap: wrap;
 }
 
 .hud-top > div,
@@ -84,11 +85,12 @@ strong {
 
   .hud-top {
     align-items: stretch;
+    flex-wrap: wrap;
   }
 
   .hud-top > div {
-    min-width: 0;
-    flex: 1;
+    min-width: calc(33.333% - 8px);
+    flex: 1 1 calc(33.333% - 8px);
     padding: 8px;
   }
 

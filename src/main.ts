@@ -12,9 +12,12 @@ const canvas = document.querySelector<HTMLCanvasElement>('#game');
 const lapTimeEl = document.querySelector<HTMLSpanElement>('#lapTime');
 const bestTimeEl = document.querySelector<HTMLSpanElement>('#bestTime');
 const speedEl = document.querySelector<HTMLSpanElement>('#speed');
+const sector1TimeEl = document.querySelector<HTMLSpanElement>('#sector1Time');
+const sector2TimeEl = document.querySelector<HTMLSpanElement>('#sector2Time');
+const sector3TimeEl = document.querySelector<HTMLSpanElement>('#sector3Time');
 const surfaceEl = document.querySelector<HTMLSpanElement>('#surface');
 
-if (!canvas || !lapTimeEl || !bestTimeEl || !speedEl || !surfaceEl) {
+if (!canvas || !lapTimeEl || !bestTimeEl || !speedEl || !sector1TimeEl || !sector2TimeEl || !sector3TimeEl || !surfaceEl) {
   throw new Error('Game UI failed to initialize.');
 }
 
@@ -22,6 +25,9 @@ const hud = {
   lapTime: lapTimeEl,
   bestTime: bestTimeEl,
   speed: speedEl,
+  sector1Time: sector1TimeEl,
+  sector2Time: sector2TimeEl,
+  sector3Time: sector3TimeEl,
   surface: surfaceEl,
 };
 
@@ -44,6 +50,7 @@ const ENABLE_TRACK_LAYOUT = true;
 const METERS_TO_WORLD = 2;
 const START_LINE_TO_FINISH_METERS = 309;
 const START_GRID_STANDOFF_METERS = 3;
+const SECTOR_SPLIT_METERS = [1900 - START_LINE_TO_FINISH_METERS, 3900 - START_LINE_TO_FINISH_METERS];
 
 const sun = new THREE.DirectionalLight(0xffffff, 2.1);
 sun.position.set(-80, 140, 60);
@@ -265,6 +272,10 @@ const trackPoints = sampleSvgPath(monzaSvgPath);
 const centerLine = new THREE.CatmullRomCurve3(trackPoints, true, 'catmullrom', 0.28);
 const trackWidth = 14 * METERS_TO_WORLD;
 const runoffWidth = 19 * METERS_TO_WORLD;
+const trackValidityInset = 0.3 * METERS_TO_WORLD;
+const carHalfWidth = (4.8 * 0.86) / 2;
+const carRearExtent = 4.05 * 0.86;
+const carFrontExtent = 7.2 * 0.86;
 const sampleCount = 2200;
 const samples: TrackSample[] = [];
 let totalTrackLength = 0;
@@ -382,6 +393,23 @@ function addStartFinish(): void {
 
 if (ENABLE_TRACK_LAYOUT) {
   addStartFinish();
+}
+
+function addSectorLines(): void {
+  const material = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+  for (const distanceMeters of SECTOR_SPLIT_METERS) {
+    const sample = sampleAtTrackDistance(distanceMeters * METERS_TO_WORLD);
+    const line = new THREE.Mesh(new THREE.BoxGeometry(trackWidth + 1.2, 0.07, 0.75), material);
+    line.position.copy(sample.point);
+    line.position.y = 0.17;
+    line.rotation.y = Math.atan2(sample.tangent.x, sample.tangent.z);
+    scene.add(line);
+  }
+}
+
+if (ENABLE_TRACK_LAYOUT) {
+  addSectorLines();
 }
 
 function addTrackDressing(): void {
@@ -571,6 +599,9 @@ const car = createCar();
 const keys = new Set<string>();
 const testStartPosition = new THREE.Vector3(0, 0, 0);
 const testStartHeading = 0;
+const startLineDistanceWorld = START_LINE_TO_FINISH_METERS * METERS_TO_WORLD;
+const finishLineDistanceWorld = 0;
+const sectorLineDistancesWorld = SECTOR_SPLIT_METERS.map((distanceMeters) => distanceMeters * METERS_TO_WORLD);
 const trackStartSample = sampleAtTrackDistance(
   (START_LINE_TO_FINISH_METERS - START_GRID_STANDOFF_METERS) * METERS_TO_WORLD,
 );
@@ -579,10 +610,12 @@ const state = {
   position: ENABLE_TRACK_LAYOUT ? trackStartSample.point.clone().setY(0) : testStartPosition.clone(),
   heading: ENABLE_TRACK_LAYOUT ? Math.atan2(trackStartSample.tangent.x, trackStartSample.tangent.z) : testStartHeading,
   speed: 0,
-  lapStartTime: performance.now(),
+  lapStartTime: 0,
   bestLap: Number.POSITIVE_INFINITY,
-  previousProgress: 0,
-  lastLapAt: 0,
+  timerRunning: false,
+  sectorTimes: [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY],
+  nextSectorIndex: 0,
+  previousTrackDistance: trackStartSample.distance,
 };
 
 type BrowserAudioWindow = Window &
@@ -775,11 +808,14 @@ function resetCar(): void {
   state.position.copy(ENABLE_TRACK_LAYOUT ? trackStartSample.point : testStartPosition).setY(0);
   state.heading = ENABLE_TRACK_LAYOUT ? Math.atan2(trackStartSample.tangent.x, trackStartSample.tangent.z) : testStartHeading;
   state.speed = 0;
-  state.previousProgress = 0;
-  state.lapStartTime = performance.now();
+  state.timerRunning = false;
+  state.sectorTimes = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+  state.nextSectorIndex = 0;
+  state.previousTrackDistance = ENABLE_TRACK_LAYOUT ? trackStartSample.distance : 0;
+  state.lapStartTime = 0;
 }
 
-function nearestTrackSample(position: THREE.Vector3): { sample: TrackSample; lateral: number; progress: number } {
+function nearestTrackSample(position: THREE.Vector3): { sample: TrackSample; lateral: number; progress: number; distance: number } {
   let best = samples[0];
   let bestIndex = 0;
   let bestDistSq = Number.POSITIVE_INFINITY;
@@ -796,7 +832,7 @@ function nearestTrackSample(position: THREE.Vector3): { sample: TrackSample; lat
   temp.copy(position).sub(best.point);
   const lateral = temp.dot(best.normal);
   const progress = bestIndex / samples.length;
-  return { sample: best, lateral, progress };
+  return { sample: best, lateral, progress, distance: best.distance };
 }
 
 function formatTime(ms: number): string {
@@ -823,6 +859,44 @@ function getBrakingForce(speed: number): number {
   const speedAbs = Math.abs(speed);
   const speedRatio = THREE.MathUtils.clamp(speedAbs / 94, 0, 1);
   return 14 + 30 * speedRatio ** 0.9;
+}
+
+function crossedTrackDistanceForward(previousDistance: number, currentDistance: number, lineDistance: number): boolean {
+  const previousRelative = ((previousDistance - lineDistance) % totalTrackLength + totalTrackLength) % totalTrackLength;
+  const currentRelative = ((currentDistance - lineDistance) % totalTrackLength + totalTrackLength) % totalTrackLength;
+  return previousRelative > currentRelative && previousRelative > totalTrackLength * 0.5;
+}
+
+function invalidateCurrentLap(): void {
+  state.timerRunning = false;
+  state.lapStartTime = 0;
+  state.sectorTimes = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+  state.nextSectorIndex = 0;
+}
+
+function isCarFullyOffTrack(position: THREE.Vector3, heading: number): boolean {
+  const sin = Math.sin(heading);
+  const cos = Math.cos(heading);
+  const footprintPoints = [
+    { x: -carHalfWidth, z: carFrontExtent },
+    { x: carHalfWidth, z: carFrontExtent },
+    { x: -carHalfWidth, z: -carRearExtent },
+    { x: carHalfWidth, z: -carRearExtent },
+    { x: 0, z: carFrontExtent },
+    { x: 0, z: -carRearExtent },
+    { x: -carHalfWidth, z: 0 },
+    { x: carHalfWidth, z: 0 },
+    { x: 0, z: 0 },
+  ];
+
+  for (const point of footprintPoints) {
+    temp.set(position.x + point.x * cos + point.z * sin, 0, position.z - point.x * sin + point.z * cos);
+    if (Math.abs(nearestTrackSample(temp).lateral) <= trackWidth / 2 - trackValidityInset) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 function updateDriving(dt: number): void {
@@ -868,25 +942,57 @@ function updateDriving(dt: number): void {
   car.rotation.set(0, state.heading, 0);
 
   const now = performance.now();
+  let currentTrack = track;
   if (ENABLE_TRACK_LAYOUT) {
-    const newTrack = nearestTrackSample(state.position);
-    const crossedStart = state.previousProgress > 0.9 && newTrack.progress < 0.1;
-    if (crossedStart && now - state.lastLapAt > 5000) {
-      const lap = now - state.lapStartTime;
-      if (lap > 10000) {
-        state.bestLap = Math.min(state.bestLap, lap);
+    currentTrack = nearestTrackSample(state.position);
+    if (state.speed > 0) {
+      const crossedStart = crossedTrackDistanceForward(state.previousTrackDistance, currentTrack.distance, startLineDistanceWorld);
+      const crossedFinish = crossedTrackDistanceForward(state.previousTrackDistance, currentTrack.distance, finishLineDistanceWorld);
+      const fullyOffTrack = state.timerRunning && isCarFullyOffTrack(state.position, state.heading);
+
+      if (!state.timerRunning && crossedStart) {
+        state.timerRunning = true;
+        state.lapStartTime = now;
+        state.sectorTimes = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+        state.nextSectorIndex = 0;
+      } else if (state.timerRunning && fullyOffTrack) {
+        invalidateCurrentLap();
+      } else if (state.timerRunning && crossedFinish) {
+        const lap = now - state.lapStartTime;
+        if (lap > 1000) {
+          if (state.nextSectorIndex >= 2) {
+            state.sectorTimes[2] = lap - state.sectorTimes[0] - state.sectorTimes[1];
+          }
+          state.bestLap = Math.min(state.bestLap, lap);
+        }
+        state.timerRunning = false;
+        state.lapStartTime = 0;
       }
-      state.lapStartTime = now;
-      state.lastLapAt = now;
+
+      if (state.timerRunning && state.nextSectorIndex < sectorLineDistancesWorld.length) {
+        const sectorLineDistance = sectorLineDistancesWorld[state.nextSectorIndex];
+        const crossedSector = crossedTrackDistanceForward(state.previousTrackDistance, currentTrack.distance, sectorLineDistance);
+        if (crossedSector) {
+          if (state.nextSectorIndex === 0) {
+            state.sectorTimes[0] = now - state.lapStartTime;
+          } else {
+            state.sectorTimes[1] = now - state.lapStartTime - state.sectorTimes[0];
+          }
+          state.nextSectorIndex += 1;
+        }
+      }
     }
-    state.previousProgress = newTrack.progress;
+    state.previousTrackDistance = currentTrack.distance;
   }
 
   const surface = ENABLE_TRACK_LAYOUT ? (offCircuit ? 'GRASS' : onRunoff ? 'RUNOFF' : 'TRACK') : 'TEST PAD';
   hud.surface.textContent = surface;
-  hud.lapTime.textContent = formatTime(now - state.lapStartTime);
+  hud.lapTime.textContent = state.timerRunning ? formatTime(now - state.lapStartTime) : '0:00.000';
   hud.bestTime.textContent = formatTime(state.bestLap);
   hud.speed.textContent = Math.max(0, Math.round(state.speed * 3.6)).toString();
+  hud.sector1Time.textContent = formatTime(state.sectorTimes[0]);
+  hud.sector2Time.textContent = formatTime(state.sectorTimes[1]);
+  hud.sector3Time.textContent = formatTime(state.sectorTimes[2]);
   engineAudio.update(state.speed, throttle);
 }
 
